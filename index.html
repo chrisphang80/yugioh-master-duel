@@ -5603,15 +5603,14 @@
   };
 })();
 </script>
+
 <!-- ================= 终极修复：Battle Phase 宣言攻击与目标选择全链路修复补丁 ================= -->
 <script>
 (function fixBattlePhaseAttackCompletely() {
-  // 1. 修复进入 Battle Phase 时的状态初始化与提示
   window.setPhase = function(targetIndex) {
     if (!state || state.gameOver || state.activePlayer !== 'player' || state.aiThinking || isReplayMode) return;
     if (targetIndex <= state.phaseIndex) return;
 
-    // 清理所有残留交互与悬浮菜单
     state.interactionMode = null;
     state.pendingAction = null;
     state.selectedAttacker = null;
@@ -5619,7 +5618,6 @@
     const promptBanner = document.getElementById('promptBanner');
     if (promptBanner) promptBanner.classList.add('hidden');
 
-    // 先攻第1回合不可进入战斗阶段
     if (targetIndex === 3 && state.turn === 1) {
       addLog('⚠️ 先攻第 1 回合不可进入战斗阶段 (BP)，请先点击 EP 结束回合！', 'info');
       setHint('⚠️ 先攻第 1 回合无法攻击，请点击右侧「结束回合 (EP)」。');
@@ -5647,7 +5645,6 @@
     }
   };
 
-  // 2. 修复 BP 阶段点击我方怪兽：跳过容易被全局 click 关闭的悬浮菜单，直接进入攻击流程！
   const prevOnPlayerMonsterClick = window.onPlayerMonsterClick;
   window.onPlayerMonsterClick = function(e, zoneType, index) {
     if (e && e.stopPropagation) e.stopPropagation();
@@ -5670,7 +5667,6 @@
         return;
       }
 
-      // 合法可攻击怪兽：直接触发攻击目标选择（若对手空场则直接攻击）
       triggerPlayerMonsterAttack(zoneType, index);
       return;
     }
@@ -5678,7 +5674,6 @@
     prevOnPlayerMonsterClick(e, zoneType, index);
   };
 
-  // 3. 统一的我方怪兽发起攻击函数
   window.triggerPlayerMonsterAttack = function(zoneType, index) {
     const card = getMonsterAt('player', zoneType, index);
     if (!card || card.faceDown || card.position !== 'ATK' || card.hasAttacked) return;
@@ -5687,15 +5682,12 @@
     const aiMons = getSideAllMonsters('ai');
 
     if (aiMons.length === 0) {
-      // 对手空场：直接攻击玩家LP
       cancelInteraction();
       executeAttack('player', zoneType, index, 'DIRECT', -1);
     } else if (aiMons.length === 1) {
-      // 对手场上只有 1 只怪兽：自动锁定该怪兽直接攻击，避免多余操作卡顿
       cancelInteraction();
       executeAttack('player', zoneType, index, aiMons[0].zoneType, aiMons[0].index);
     } else {
-      // 对手场上有 2 只以上怪兽：进入选择目标模式（既可点3D红框怪兽，也可点底部目标按钮）
       state.interactionMode = 'SELECT_ATTACK_TARGET';
       state.selectedAttacker = { zoneType, index };
       showPrompt(`🎯 请选择【${card.name}】要攻击的敌方怪兽！`);
@@ -5703,7 +5695,6 @@
     }
   };
 
-  // 4. 修复渲染逻辑：确保底部 BP 快捷攻击栏的按钮不会被外层事件吞掉
   const origRenderAll = window.renderAll;
   window.renderAll = function() {
     origRenderAll();
@@ -5717,7 +5708,6 @@
       return;
     }
 
-    // 如果正在选择攻击目标，重新绑定确保阻止冒泡
     if (state.interactionMode === 'SELECT_ATTACK_TARGET' && state.selectedAttacker) {
       const attacker = getMonsterAt('player', state.selectedAttacker.zoneType, state.selectedAttacker.index);
       const aiMons = getSideAllMonsters('ai');
@@ -5755,7 +5745,6 @@
       return;
     }
 
-    // 常规 BP 阶段：显示所有可攻击怪兽按钮
     const myMons = getSideAllMonsters('player');
     const readyAttackers = myMons.filter(x => !x.m.faceDown && x.m.position === 'ATK' && !x.m.hasAttacked);
 
@@ -5785,5 +5774,1055 @@
   };
 })();
 </script>
+
+
+<!-- ================= 交响电子动态配乐 (BGM) & 剧情人物立绘无损增强模块 ================= -->
+<style>
+  @keyframes charBreath {
+    0%, 100% { transform: translateY(0px) scale(1); }
+    50% { transform: translateY(-4px) scale(1.018); }
+  }
+  .char-portrait-active {
+    animation: charBreath 2.5s ease-in-out infinite;
+    filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.8)) brightness(1.06);
+  }
+  .char-portrait-dim {
+    filter: brightness(0.42) grayscale(0.4);
+    transform: scale(0.94);
+    transition: all 0.35s ease;
+  }
+  .char-portrait-danger {
+    filter: drop-shadow(0 0 14px rgba(239, 68, 68, 0.95)) saturate(1.35);
+  }
+</style>
+
+<script>
+(function initBgmAndCharacterPortraitsModule() {
+  /* ============================================================================
+   * 一、情绪自适应 Web Audio API 交响电子配乐引擎 (BGM Engine)
+   * ============================================================================ */
+  const BgmEngine = {
+    isPlaying: false,
+    userDisabled: false,
+    currentTheme: 'HUB', // 'HUB' | 'STORY' | 'DUEL' | 'CLIMAX'
+    timerId: null,
+    step: 0,
+    masterGain: null,
+
+    tracks: {
+      HUB: {
+        name: '大厅·星辰决斗场',
+        tempo: 108,
+        lead: [62, 65, 69, 72, 76, 72, 69, 65, 60, 64, 67, 71, 74, 71, 67, 64],
+        bass: [38, 0, 38, 0, 36, 0, 36, 0, 34, 0, 34, 0, 36, 0, 38, 0],
+        leadWave: 'sine',
+        bassWave: 'triangle',
+        vol: 0.065
+      },
+      STORY: {
+        name: '剧情·千年记忆之章',
+        tempo: 96,
+        lead: [62, 63, 67, 68, 70, 68, 67, 63, 62, 67, 70, 74, 75, 74, 70, 67],
+        bass: [38, 0, 0, 38, 43, 0, 0, 43, 41, 0, 0, 41, 38, 0, 39, 0],
+        leadWave: 'triangle',
+        bassWave: 'sine',
+        vol: 0.07
+      },
+      DUEL: {
+        name: '决斗·灵魂交锋',
+        tempo: 126,
+        lead: [64, 64, 67, 71, 69, 67, 64, 59, 60, 60, 64, 67, 66, 64, 62, 59],
+        bass: [40, 40, 52, 40, 40, 40, 52, 40, 36, 36, 48, 36, 38, 38, 50, 38],
+        leadWave: 'sawtooth',
+        bassWave: 'triangle',
+        vol: 0.055
+      },
+      CLIMAX: {
+        name: '高燃·热烈的决斗者变奏',
+        tempo: 148,
+        lead: [64, 71, 71, 72, 71, 69, 67, 69, 71, 76, 74, 72, 71, 69, 67, 66],
+        bass: [40, 52, 40, 52, 36, 48, 36, 48, 38, 50, 38, 50, 35, 47, 35, 47],
+        leadWave: 'sawtooth',
+        bassWave: 'sawtooth',
+        vol: 0.06
+      }
+    },
+
+    midiToFreq(m) {
+      return 440 * Math.pow(2, (m - 69) / 12);
+    },
+
+    ensureContext() {
+      if (typeof SoundFX !== 'undefined') {
+        SoundFX.init();
+        if (!SoundFX.ctx) return false;
+        if (!this.masterGain) {
+          this.masterGain = SoundFX.ctx.createGain();
+          this.masterGain.gain.value = 0.85;
+          this.masterGain.connect(SoundFX.ctx.destination);
+        }
+        return true;
+      }
+      return false;
+    },
+
+    playNote(midi, dur, wave, gainVal, filterFreq = 1800) {
+      if (!midi || (typeof SoundFX !== 'undefined' && SoundFX.muted) || this.userDisabled || !this.ensureContext()) return;
+      const ctx = SoundFX.ctx;
+      const now = ctx.currentTime;
+
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = wave;
+      osc.frequency.setValueAtTime(this.midiToFreq(midi), now);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(filterFreq, now);
+      filter.frequency.exponentialRampToValueAtTime(320, now + dur);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(gainVal, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    },
+
+    playPercussion(isStrong) {
+      if ((typeof SoundFX !== 'undefined' && SoundFX.muted) || this.userDisabled || !this.ensureContext()) return;
+      const ctx = SoundFX.ctx;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(isStrong ? 135 : 85, now);
+      osc.frequency.exponentialRampToValueAtTime(32, now + 0.09);
+      gain.gain.setValueAtTime(isStrong ? 0.11 : 0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    },
+
+    start() {
+      if (this.isPlaying || this.userDisabled) return;
+      if (!this.ensureContext()) return;
+      this.isPlaying = true;
+      this.tick();
+    },
+
+    stop() {
+      this.isPlaying = false;
+      clearTimeout(this.timerId);
+    },
+
+    setTheme(theme) {
+      if (!this.tracks[theme]) return;
+      if (this.currentTheme !== theme) {
+        this.currentTheme = theme;
+        this.step = 0;
+        this.updateBgmButtonUI();
+      }
+    },
+
+    cycleThemeManual() {
+      const keys = Object.keys(this.tracks);
+      const next = keys[(keys.indexOf(this.currentTheme) + 1) % keys.length];
+      this.userDisabled = false;
+      this.setTheme(next);
+      if (!this.isPlaying) this.start();
+      if (typeof alertBox === 'function') {
+        alertBox(`🎵 切换背景音乐：【${this.tracks[next].name}】`);
+      }
+    },
+
+    toggleMute() {
+      this.userDisabled = !this.userDisabled;
+      if (this.userDisabled) {
+        this.stop();
+      } else {
+        this.start();
+      }
+      this.updateBgmButtonUI();
+    },
+
+    updateBgmButtonUI() {
+      const btn = document.getElementById('btnBgmControl');
+      if (!btn) return;
+      const tr = this.tracks[this.currentTheme];
+      btn.textContent = this.userDisabled ? '🎵 BGM:关' : `🎵 ${tr.name.split('·')[1]}`;
+      btn.className = this.userDisabled
+        ? 'text-slate-400 hover:text-white font-bold cursor-pointer'
+        : 'text-emerald-300 hover:text-white font-bold cursor-pointer';
+    },
+
+    tick() {
+      if (!this.isPlaying || this.userDisabled) return;
+      const tr = this.tracks[this.currentTheme];
+      const stepMs = (60 / tr.tempo / 2) * 1000;
+      const idx = this.step % tr.lead.length;
+
+      const leadNote = tr.lead[idx];
+      const bassNote = tr.bass[idx];
+
+      if (leadNote) {
+        this.playNote(leadNote, (stepMs / 1000) * 1.15, tr.leadWave, tr.vol, this.currentTheme === 'CLIMAX' ? 2800 : 1650);
+      }
+      if (bassNote) {
+        this.playNote(bassNote, (stepMs / 1000) * 1.35, tr.bassWave, tr.vol * 1.15, 700);
+      }
+      if (this.currentTheme === 'DUEL' || this.currentTheme === 'CLIMAX') {
+        if (idx % 2 === 0) this.playPercussion(idx % 4 === 0);
+      }
+
+      this.step++;
+      this.timerId = setTimeout(() => this.tick(), stepMs);
+    }
+  };
+
+  window.BgmEngine = BgmEngine;
+
+  const unlockAudioOnce = () => {
+    if (typeof SoundFX !== 'undefined') SoundFX.init();
+    if (!BgmEngine.userDisabled && !BgmEngine.isPlaying) {
+      BgmEngine.start();
+    }
+    window.removeEventListener('pointerdown', unlockAudioOnce);
+  };
+  window.addEventListener('pointerdown', unlockAudioOnce);
+
+  /* ============================================================================
+   * 二、剧情人物与决斗者动漫半身立绘渲染引擎 (Character Portrait Canvas Engine)
+   * ============================================================================ */
+  const characterPortraitCache = {};
+
+  const CHARACTER_PROFILES = {
+    '武藤游戏': {
+      title: '决斗王 · 武藤游戏',
+      hairMain: '#1e1b4b', hairSpike: '#facc15', hairHighlight: '#e11d48',
+      eyeColor: '#a855f7', outfitMain: '#1e293b', outfitAccent: '#38bdf8',
+      accessory: 'puzzle', aura: '#a855f7'
+    },
+    '暗游戏': {
+      title: '法老王的灵魂 · 暗游戏',
+      hairMain: '#0f172a', hairSpike: '#fde047', hairHighlight: '#f43f5e',
+      eyeColor: '#c084fc', outfitMain: '#090d16', outfitAccent: '#facc15',
+      accessory: 'puzzle_glow', aura: '#facc15'
+    },
+    '你 (决斗王)': {
+      title: '现代竞技决斗王',
+      hairMain: '#0f172a', hairSpike: '#38bdf8', hairHighlight: '#facc15',
+      eyeColor: '#38bdf8', outfitMain: '#0f172a', outfitAccent: '#0ea5e9',
+      accessory: 'duel_disk', aura: '#38bdf8'
+    },
+    '城之内克也': {
+      title: '真红眼决斗者 · 城之内',
+      hairMain: '#f59e0b', hairSpike: '#fef08a', hairHighlight: '#d97706',
+      eyeColor: '#92400e', outfitMain: '#1d4ed8', outfitAccent: '#ef4444',
+      accessory: 'red_eyes_aura', aura: '#ef4444'
+    },
+    '贝卡斯': {
+      title: '决斗王国创始人 · 贝卡斯',
+      hairMain: '#f8fafc', hairSpike: '#e2e8f0', hairHighlight: '#94a3b8',
+      eyeColor: '#f59e0b', outfitMain: '#991b1b', outfitAccent: '#facc15',
+      accessory: 'millennium_eye', aura: '#f43f5e'
+    },
+    '海马濑人': {
+      title: '海马集团社长 · 海马濑人',
+      hairMain: '#78350f', hairSpike: '#b45309', hairHighlight: '#fde68a',
+      eyeColor: '#0284c7', outfitMain: '#f8fafc', outfitAccent: '#38bdf8',
+      accessory: 'kaiba_coat', aura: '#38bdf8'
+    },
+    '法老王 亚图姆': {
+      title: '冥界法老王 · 亚图姆',
+      hairMain: '#090d16', hairSpike: '#facc15', hairHighlight: '#ef4444',
+      eyeColor: '#a855f7', outfitMain: '#312e81', outfitAccent: '#fbbf24',
+      accessory: 'pharaoh_cape', aura: '#f59e0b'
+    },
+    '相剑大公-承影': {
+      title: '大灵峰剑圣 · 承影',
+      hairMain: '#e0f2fe', hairSpike: '#38bdf8', hairHighlight: '#ffffff',
+      eyeColor: '#0ea5e9', outfitMain: '#0c4a6e', outfitAccent: '#7dd3fc',
+      accessory: 'ice_sword', aura: '#38bdf8'
+    },
+    '黑魔女 迪亚贝尔斯塔尔': {
+      title: '罪宝猎人 · 黑魔女',
+      hairMain: '#18181b', hairSpike: '#f43f5e', hairHighlight: '#fb7185',
+      eyeColor: '#f43f5e', outfitMain: '#1e1b4b', outfitAccent: '#f97316',
+      accessory: 'witch_hat', aura: '#f43f5e'
+    },
+    '阿不思': {
+      title: '深渊圣痕 · 阿不思',
+      hairMain: '#f1f5f9', hairSpike: '#cbd5e1', hairHighlight: '#38bdf8',
+      eyeColor: '#eab308', outfitMain: '#1e293b', outfitAccent: '#6366f1',
+      accessory: 'albaz_scar', aura: '#6366f1'
+    },
+    '大师决斗巅峰冠军': {
+      title: '星际主宰 · 俱舍珠泪王',
+      hairMain: '#311042', hairSpike: '#e879f9', hairHighlight: '#38bdf8',
+      eyeColor: '#f43f5e', outfitMain: '#090514', outfitAccent: '#e879f9',
+      accessory: 'crown', aura: '#e879f9'
+    }
+  };
+
+  function resolveCharacterProfile(speakerName) {
+    if (!speakerName) return CHARACTER_PROFILES['你 (决斗王)'];
+    for (const key of Object.keys(CHARACTER_PROFILES)) {
+      if (speakerName.includes(key) || key.includes(speakerName)) {
+        return CHARACTER_PROFILES[key];
+      }
+    }
+    if (speakerName.includes('贝卡斯')) return CHARACTER_PROFILES['贝卡斯'];
+    if (speakerName.includes('海马')) return CHARACTER_PROFILES['海马濑人'];
+    if (speakerName.includes('城之内')) return CHARACTER_PROFILES['城之内克也'];
+    if (speakerName.includes('法老') || speakerName.includes('亚图姆')) return CHARACTER_PROFILES['法老王 亚图姆'];
+    if (speakerName.includes('承影') || speakerName.includes('相剑')) return CHARACTER_PROFILES['相剑大公-承影'];
+    if (speakerName.includes('黑魔女') || speakerName.includes('罪宝')) return CHARACTER_PROFILES['黑魔女 迪亚贝尔斯塔尔'];
+    if (speakerName.includes('冠军') || speakerName.includes('主宰')) return CHARACTER_PROFILES['大师决斗巅峰冠军'];
+    return CHARACTER_PROFILES['你 (决斗王)'];
+  }
+
+  function getCharacterPortraitDataURL(speakerName, isAngryOrClimax = false) {
+    const cacheKey = `${speakerName}_${isAngryOrClimax ? 1 : 0}`;
+    if (characterPortraitCache[cacheKey]) return characterPortraitCache[cacheKey];
+
+    const prof = resolveCharacterProfile(speakerName);
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 300;
+    const ctx = canvas.getContext('2d');
+
+    // 1. 背景光环渐变
+    const bg = ctx.createRadialGradient(120, 130, 15, 120, 150, 175);
+    bg.addColorStop(0, prof.aura);
+    bg.addColorStop(0.55, '#0f172a');
+    bg.addColorStop(1, '#020617');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 240, 300);
+
+    // 气场能量射线
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 12; i++) {
+      const ang = (Math.PI * 2 * i) / 12;
+      ctx.beginPath();
+      ctx.moveTo(120 + Math.cos(ang) * 35, 120 + Math.sin(ang) * 35);
+      ctx.lineTo(120 + Math.cos(ang) * 165, 120 + Math.sin(ang) * 165);
+      ctx.stroke();
+    }
+
+    // 2. 后发与标志性尖刺发型
+    ctx.fillStyle = prof.hairMain;
+    ctx.beginPath();
+    ctx.moveTo(55, 150);
+    ctx.lineTo(32, 75);
+    ctx.lineTo(72, 92);
+    ctx.lineTo(68, 34);
+    ctx.lineTo(106, 72);
+    ctx.lineTo(120, 22);
+    ctx.lineTo(138, 72);
+    ctx.lineTo(175, 36);
+    ctx.lineTo(168, 92);
+    ctx.lineTo(208, 75);
+    ctx.lineTo(185, 150);
+    ctx.closePath();
+    ctx.fill();
+
+    // 彩色挑染星芒刘海
+    ctx.fillStyle = prof.hairSpike;
+    ctx.beginPath();
+    ctx.moveTo(74, 86); ctx.lineTo(95, 52); ctx.lineTo(108, 88);
+    ctx.lineTo(120, 46); ctx.lineTo(134, 88); ctx.lineTo(148, 54);
+    ctx.lineTo(166, 86); ctx.lineTo(120, 106);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. 动漫风半身服装与披风/高领
+    ctx.fillStyle = prof.outfitMain;
+    ctx.beginPath();
+    ctx.moveTo(36, 300);
+    ctx.lineTo(54, 195);
+    ctx.lineTo(120, 180);
+    ctx.lineTo(186, 195);
+    ctx.lineTo(204, 300);
+    ctx.closePath();
+    ctx.fill();
+
+    // 高立领与护肩装饰
+    ctx.strokeStyle = prof.outfitAccent;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(64, 192); ctx.lineTo(94, 165); ctx.lineTo(120, 215);
+    ctx.lineTo(146, 165); ctx.lineTo(176, 192);
+    ctx.stroke();
+
+    // 4. 颈部与精致动漫脸庞
+    ctx.fillStyle = '#fed7aa';
+    ctx.fillRect(106, 154, 28, 34);
+
+    ctx.beginPath();
+    ctx.moveTo(82, 102);
+    ctx.quadraticCurveTo(80, 142, 120, 164);
+    ctx.quadraticCurveTo(160, 142, 158, 102);
+    ctx.quadraticCurveTo(120, 86, 82, 102);
+    ctx.fill();
+
+    // 5. 锐利眼神与表情
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.ellipse(102, 122, 11, 6, -0.08, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(138, 122, 11, 6, 0.08, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = isAngryOrClimax ? '#ef4444' : prof.eyeColor;
+    ctx.beginPath(); ctx.arc(103, 122, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(137, 122, 5, 0, Math.PI * 2); ctx.fill();
+
+    // 瞳孔高光
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(101, 120, 1.8, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(135, 120, 1.8, 0, Math.PI * 2); ctx.fill();
+
+    // 凌厉眉毛
+    ctx.strokeStyle = prof.hairMain;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(89, 111); ctx.lineTo(112, 116);
+    ctx.moveTo(151, 111); ctx.lineTo(128, 116);
+    ctx.stroke();
+
+    // 自信嘴角
+    ctx.strokeStyle = '#9a3412';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(110, 146); ctx.quadraticCurveTo(122, 151, 132, 144);
+    ctx.stroke();
+
+    // 6. 角色专属神器与标志饰品
+    if (prof.accessory === 'puzzle' || prof.accessory === 'puzzle_glow' || prof.accessory === 'pharaoh_cape') {
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(96, 186); ctx.lineTo(120, 224); ctx.lineTo(144, 186);
+      ctx.stroke();
+
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(102, 222); ctx.lineTo(138, 222); ctx.lineTo(120, 256);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#fef9c3';
+      ctx.stroke();
+    } else if (prof.accessory === 'millennium_eye') {
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath(); ctx.arc(138, 122, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fef08a'; ctx.lineWidth = 2; ctx.stroke();
+    } else if (prof.accessory === 'witch_hat') {
+      ctx.fillStyle = '#1e1b4b';
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(42, 86); ctx.lineTo(125, 14); ctx.lineTo(198, 86);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+    } else if (prof.accessory === 'ice_sword') {
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(185, 270); ctx.lineTo(212, 85);
+      ctx.stroke();
+    } else if (prof.accessory === 'crown') {
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(86, 62); ctx.lineTo(96, 36); ctx.lineTo(120, 52);
+      ctx.lineTo(144, 36); ctx.lineTo(154, 62);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = isAngryOrClimax ? '#ef4444' : prof.outfitAccent;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, 234, 294);
+
+    const url = canvas.toDataURL();
+    characterPortraitCache[cacheKey] = url;
+    return url;
+  }
+
+  /* ============================================================================
+   * 三、UI 无损挂接：顶部 BGM 按钮 + 决斗角色头像 + 视觉小说双人立绘对话舞台
+   * ============================================================================ */
+  function injectBgmAndPortraitUI() {
+    // 1. 顶部栏加入 BGM 控制器
+    const soundBtn = document.getElementById('btnSoundToggle');
+    if (soundBtn && !document.getElementById('btnBgmControl')) {
+      const bgmBtn = document.createElement('button');
+      bgmBtn.id = 'btnBgmControl';
+      bgmBtn.className = 'text-emerald-300 hover:text-white font-bold cursor-pointer';
+      bgmBtn.title = '左键切换曲目，右键开关 BGM';
+      bgmBtn.textContent = '🎵 星辰决斗场';
+      bgmBtn.onclick = () => BgmEngine.cycleThemeManual();
+      bgmBtn.oncontextmenu = (e) => { e.preventDefault(); BgmEngine.toggleMute(); };
+      soundBtn.parentNode.insertBefore(bgmBtn, soundBtn);
+    }
+
+    // 主大厅也添加 BGM 开关按钮
+    const hubOverlay = document.getElementById('mainHubOverlay');
+    if (hubOverlay && !document.getElementById('hubBgmToggleBtn')) {
+      const hubAudioBtn = document.createElement('button');
+      hubAudioBtn.id = 'hubBgmToggleBtn';
+      hubAudioBtn.className = 'fixed top-4 right-4 z-50 md-panel border-cyan-400/60 rounded-xl px-3.5 py-2 text-xs font-bold text-cyan-200 hover:border-amber-400 cursor-pointer shadow-xl';
+      hubAudioBtn.innerHTML = '🎵 BGM 开关 / 切歌';
+      hubAudioBtn.onclick = () => BgmEngine.cycleThemeManual();
+      hubOverlay.appendChild(hubAudioBtn);
+    }
+
+    // 2. 替换决斗双方 HUD 头像为动态动漫立绘框
+    const hud = document.getElementById('duelHeaderHud');
+    if (hud) {
+      const panels = hud.querySelectorAll('.md-panel');
+      if (panels[0]) {
+        const youBox = panels[0].firstElementChild;
+        if (youBox && !youBox.querySelector('img')) {
+          youBox.className = 'w-11 h-12 rounded-lg border-2 border-cyan-300 overflow-hidden shrink-0 shadow-lg bg-slate-950';
+          youBox.innerHTML = `<img id="playerHudPortrait" src="${getCharacterPortraitDataURL('你 (决斗王)')}" class="w-full h-full object-cover object-top" />`;
+        }
+      }
+      const aiAvatar = document.getElementById('aiAvatarBadge');
+      if (aiAvatar && !aiAvatar.querySelector('img')) {
+        aiAvatar.className = 'w-11 h-12 rounded-lg border-2 border-rose-400 overflow-hidden shrink-0 shadow-lg bg-slate-950';
+        aiAvatar.innerHTML = `<img id="aiHudPortrait" src="${getCharacterPortraitDataURL('海马濑人')}" class="w-full h-full object-cover object-top" />`;
+      }
+    }
+
+    // 3. 改造 Solo 剧情对话弹窗为左右双人半身立绘视觉小说舞台
+    const storyModal = document.getElementById('storyDialogModal');
+    if (storyModal && !document.getElementById('storyVisualStage')) {
+      const cardBox = storyModal.firstElementChild;
+      cardBox.classList.remove('max-w-lg');
+      cardBox.classList.add('max-w-2xl');
+
+      const stage = document.createElement('div');
+      stage.id = 'storyVisualStage';
+      stage.className = 'grid grid-cols-2 gap-3 items-end bg-gradient-to-b from-slate-900/90 to-indigo-950/80 border border-cyan-500/40 rounded-2xl p-3 mb-4 overflow-hidden';
+      stage.innerHTML = `
+        <div class="flex flex-col items-center">
+          <img id="storyLeftPortrait" src="${getCharacterPortraitDataURL('武藤游戏')}" class="w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border-2 border-cyan-400 shadow-xl" />
+          <span id="storyLeftTag" class="mt-1.5 text-[11px] font-black text-cyan-300">武藤游戏</span>
+        </div>
+        <div class="flex flex-col items-center">
+          <img id="storyRightPortrait" src="${getCharacterPortraitDataURL('城之内克也')}" class="w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border-2 border-rose-400 shadow-xl" />
+          <span id="storyRightTag" class="mt-1.5 text-[11px] font-black text-rose-300">对手</span>
+        </div>
+      `;
+      const speakerBox = document.getElementById('storySpeakerBox');
+      cardBox.insertBefore(stage, speakerBox);
+    }
+  }
+
+  // 4. 劫持剧情过场函数，实现左右立绘高亮切换与剧情 BGM
+  if (typeof window.startSoloChapterStory === 'function') {
+    window.startSoloChapterStory = function(ch) {
+      injectBgmAndPortraitUI();
+      BgmEngine.setTheme('STORY');
+      BgmEngine.start();
+
+      activeSoloChapter = ch;
+      currentGameMode = 'SOLO';
+      document.getElementById('soloCampaignModal').classList.add('hidden');
+      const modal = document.getElementById('storyDialogModal');
+      document.getElementById('storyChapterTag').textContent = `CHAPTER 0${ch.id} · 40张标准卡组决斗`;
+      document.getElementById('storyTitle').textContent = ch.title;
+
+      const heroObj = ch.preDialog.find(d => d.speaker.includes('游戏') || d.speaker.includes('阿不思') || d.speaker.includes('你'));
+      const heroName = heroObj ? heroObj.speaker : '武藤游戏';
+      const oppName = ch.opponent;
+
+      const leftImg = document.getElementById('storyLeftPortrait');
+      const rightImg = document.getElementById('storyRightPortrait');
+      document.getElementById('storyLeftTag').textContent = heroName;
+      document.getElementById('storyRightTag').textContent = oppName;
+      leftImg.src = getCharacterPortraitDataURL(heroName);
+      rightImg.src = getCharacterPortraitDataURL(oppName);
+
+      let lineIdx = 0;
+      const renderLine = () => {
+        const line = ch.preDialog[lineIdx];
+        document.getElementById('storySpeakerName').textContent = `${line.speaker}：`;
+        document.getElementById('storyDialogText').textContent = line.text;
+        document.getElementById('btnStoryAction').textContent = lineIdx < ch.preDialog.length - 1 ? '下一句 →' : '开始 40 卡决斗 ⚔️';
+
+        const isLeftSpeaking = line.speaker === heroName || line.speaker.includes('游戏') || line.speaker.includes('阿不思') || line.speaker.includes('你');
+        if (isLeftSpeaking) {
+          leftImg.className = 'w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border-2 border-cyan-300 shadow-xl char-portrait-active';
+          rightImg.className = 'w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border border-slate-700 char-portrait-dim';
+        } else {
+          rightImg.className = 'w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border-2 border-rose-400 shadow-xl char-portrait-active';
+          leftImg.className = 'w-32 sm:w-40 h-40 sm:h-48 object-cover object-top rounded-xl border border-slate-700 char-portrait-dim';
+        }
+        if (typeof SoundFX !== 'undefined') SoundFX.play('draw');
+      };
+
+      renderLine();
+      document.getElementById('btnStoryAction').onclick = () => {
+        if (lineIdx < ch.preDialog.length - 1) {
+          lineIdx++;
+          renderLine();
+        } else {
+          launchSoloChapterDuel(ch);
+        }
+      };
+      modal.classList.remove('hidden');
+    };
+  }
+
+  // 5. 决斗开始、王牌登场、生命值危机与返回大厅时的 BGM + 头像立绘联动
+  if (typeof window.initDuel === 'function') {
+    const origInitDuel = window.initDuel;
+    window.initDuel = async function(pTitle, pMainIds, pExtraIds, aiName, aiBadge, aiMainIds, aiExtraIds) {
+      injectBgmAndPortraitUI();
+      BgmEngine.setTheme('DUEL');
+      BgmEngine.start();
+
+      await origInitDuel(pTitle, pMainIds, pExtraIds, aiName, aiBadge, aiMainIds, aiExtraIds);
+
+      const pImg = document.getElementById('playerHudPortrait');
+      const aiImg = document.getElementById('aiHudPortrait');
+      const heroKey = (typeof activeSoloChapter !== 'undefined' && activeSoloChapter)
+        ? (activeSoloChapter.id >= 6 ? '阿不思' : '暗游戏')
+        : '你 (决斗王)';
+      if (pImg) pImg.src = getCharacterPortraitDataURL(heroKey, false);
+      if (aiImg) aiImg.src = getCharacterPortraitDataURL(aiName, false);
+    };
+  }
+
+  if (typeof window.returnToHub === 'function') {
+    const origReturnToHub = window.returnToHub;
+    window.returnToHub = function() {
+      origReturnToHub();
+      BgmEngine.setTheme('HUB');
+    };
+  }
+
+  if (typeof window.showSummonCutIn === 'function') {
+    const origShowSummonCutIn = window.showSummonCutIn;
+    window.showSummonCutIn = function(card, customTypeLabel = null) {
+      origShowSummonCutIn(card, customTypeLabel);
+      if (card && (card.isAce || customTypeLabel)) {
+        BgmEngine.setTheme('CLIMAX');
+      }
+    };
+  }
+
+  if (typeof window.renderAll === 'function') {
+    const origRenderAll = window.renderAll;
+    window.renderAll = function() {
+      origRenderAll();
+      if (typeof state === 'undefined' || !state || state.gameOver) return;
+
+      const pDanger = state.player.lp <= 2500;
+      const aiDanger = state.ai.lp <= 2500;
+      const pImg = document.getElementById('playerHudPortrait');
+      const aiImg = document.getElementById('aiHudPortrait');
+
+      if (pImg) {
+        const heroKey = (typeof activeSoloChapter !== 'undefined' && activeSoloChapter)
+          ? (activeSoloChapter.id >= 6 ? '阿不思' : '暗游戏')
+          : '你 (决斗王)';
+        pImg.src = getCharacterPortraitDataURL(heroKey, pDanger);
+        pImg.classList.toggle('char-portrait-danger', pDanger);
+      }
+      if (aiImg) {
+        const oppEl = document.getElementById('aiOpponentName');
+        const oppName = oppEl ? oppEl.textContent : '海马濑人';
+        aiImg.src = getCharacterPortraitDataURL(oppName, aiDanger);
+        aiImg.classList.toggle('char-portrait-danger', aiDanger);
+      }
+
+      if ((pDanger || aiDanger) && BgmEngine.currentTheme === 'DUEL') {
+        BgmEngine.setTheme('CLIMAX');
+      }
+    };
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', injectBgmAndPortraitUI);
+  } else {
+    injectBgmAndPortraitUI();
+  }
+})();
+</script>
+
+
+<!-- ================= 动漫原著高还原人物立绘无损重绘补丁 ================= -->
+<script>
+(function upgradeAnimeAccurateCharacterPortraits() {
+  const accurateCache = {};
+
+  function drawAnimeHairBack(ctx, type) {
+    ctx.save();
+    if (type === 'yugi' || type === 'atem') {
+      // 游戏/亚图姆经典五角星放射状黑紫底发 + 血红挑染边缘
+      ctx.fillStyle = '#090d16';
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 3.2;
+      const spikes = [
+        [120, 12], [44, 34], [196, 34], [18, 92], [222, 92], [40, 152], [200, 152]
+      ];
+      ctx.beginPath();
+      ctx.moveTo(74, 145);
+      spikes.forEach(([sx, sy], idx) => {
+        ctx.lineTo(sx, sy);
+        if (idx < spikes.length - 1) ctx.lineTo(120 + (sx - 120) * 0.45, 84);
+      });
+      ctx.lineTo(166, 145);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (type === 'kaiba') {
+      // 海马濑人棕色层次碎发
+      ctx.fillStyle = '#5c2d16';
+      ctx.beginPath();
+      ctx.moveTo(62, 148);
+      ctx.lineTo(52, 82); ctx.lineTo(74, 40); ctx.lineTo(106, 24);
+      ctx.lineTo(136, 24); ctx.lineTo(168, 42); ctx.lineTo(188, 86);
+      ctx.lineTo(178, 148);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'joey') {
+      // 城之内克也金色蓬松刺猬短发
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.moveTo(60, 142);
+      ctx.lineTo(42, 92); ctx.lineTo(66, 76); ctx.lineTo(56, 42);
+      ctx.lineTo(94, 52); ctx.lineTo(118, 24); ctx.lineTo(142, 50);
+      ctx.lineTo(180, 42); ctx.lineTo(172, 76); ctx.lineTo(198, 94);
+      ctx.lineTo(180, 142);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'pegasus') {
+      // 贝卡斯银白色及肩波浪长发
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(50, 238);
+      ctx.quadraticCurveTo(40, 120, 66, 46);
+      ctx.quadraticCurveTo(120, 18, 174, 46);
+      ctx.quadraticCurveTo(200, 120, 190, 238);
+      ctx.lineTo(166, 222);
+      ctx.lineTo(166, 120);
+      ctx.lineTo(74, 120);
+      ctx.lineTo(74, 222);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'chengying') {
+      // 相剑大公-承影 银蓝长发与冰晶双龙角
+      ctx.fillStyle = '#bae6fd';
+      ctx.beginPath();
+      ctx.moveTo(48, 242); ctx.lineTo(62, 54); ctx.lineTo(120, 26);
+      ctx.lineTo(178, 54); ctx.lineTo(192, 242);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(76, 68); ctx.lineTo(40, 16); ctx.lineTo(92, 54);
+      ctx.moveTo(164, 68); ctx.lineTo(200, 16); ctx.lineTo(148, 54);
+      ctx.fill();
+    } else if (type === 'diabellstar') {
+      // 黑魔女 迪亚贝尔斯塔尔 乌黑长发+罪宝红挑染
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.moveTo(44, 252); ctx.lineTo(58, 68); ctx.lineTo(182, 68); ctx.lineTo(196, 252);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    } else if (type === 'albaz') {
+      // 阿不思 银白乱发
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.moveTo(58, 150); ctx.lineTo(48, 86); ctx.lineTo(76, 40);
+      ctx.lineTo(120, 26); ctx.lineTo(164, 40); ctx.lineTo(192, 86); ctx.lineTo(182, 150);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.moveTo(56, 148); ctx.lineTo(42, 78); ctx.lineTo(76, 36);
+      ctx.lineTo(120, 20); ctx.lineTo(164, 36); ctx.lineTo(198, 78); ctx.lineTo(184, 148);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawAnimeHairFront(ctx, type) {
+    ctx.save();
+    if (type === 'yugi' || type === 'atem') {
+      // 标志性金黄色闪电状三叉刘海
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = '#b45309';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(74, 88);
+      ctx.lineTo(66, 128); ctx.lineTo(86, 102);
+      ctx.lineTo(96, 134); ctx.lineTo(110, 98);
+      ctx.lineTo(120, 138); ctx.lineTo(130, 98);
+      ctx.lineTo(144, 134); ctx.lineTo(154, 102);
+      ctx.lineTo(174, 128); ctx.lineTo(166, 88);
+      ctx.lineTo(120, 62);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (type === 'kaiba') {
+      // 海马锐利中分斜刘海
+      ctx.fillStyle = '#78350f';
+      ctx.beginPath();
+      ctx.moveTo(74, 86);
+      ctx.lineTo(78, 124); ctx.lineTo(106, 96);
+      ctx.lineTo(120, 122); ctx.lineTo(134, 96);
+      ctx.lineTo(162, 124); ctx.lineTo(166, 86);
+      ctx.lineTo(120, 66);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'joey') {
+      // 城之内金色阳光碎刘海
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(72, 84);
+      ctx.lineTo(74, 118); ctx.lineTo(94, 96);
+      ctx.lineTo(112, 122); ctx.lineTo(124, 94);
+      ctx.lineTo(144, 120); ctx.lineTo(166, 84);
+      ctx.lineTo(120, 64);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'pegasus') {
+      // 贝卡斯经典左侧银白长刘海完全遮住左眼（屏幕右侧）
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(72, 82);
+      ctx.lineTo(78, 114); ctx.lineTo(112, 92);
+      ctx.lineTo(128, 148);
+      ctx.lineTo(168, 144);
+      ctx.lineTo(172, 82);
+      ctx.lineTo(120, 58);
+      ctx.closePath();
+      ctx.fill();
+    } else if (type === 'diabellstar') {
+      // 黑魔女大尖顶魔女帽 + 罪宝赤红宝石扣
+      ctx.fillStyle = '#18181b';
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(26, 92); ctx.quadraticCurveTo(120, 74, 214, 92);
+      ctx.lineTo(154, 68); ctx.lineTo(134, 10); ctx.lineTo(86, 68);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath(); ctx.arc(120, 72, 8, 0, Math.PI * 2); ctx.fill();
+    } else if (type === 'albaz') {
+      // 阿不思银白刘海 + 额头蓝色深渊烙印圣痕
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(74, 86); ctx.lineTo(82, 120); ctx.lineTo(116, 92);
+      ctx.lineTo(148, 122); ctx.lineTo(166, 86); ctx.lineTo(120, 64);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(114, 96); ctx.lineTo(126, 106); ctx.moveTo(126, 96); ctx.lineTo(114, 106); ctx.stroke();
+    } else {
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(76, 86); ctx.lineTo(94, 118); ctx.lineTo(120, 92);
+      ctx.lineTo(146, 118); ctx.lineTo(164, 86); ctx.lineTo(120, 66);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawAnimeOutfitAndProps(ctx, type) {
+    ctx.save();
+    if (type === 'yugi') {
+      // 童实野高校深蓝立领校服 + 黄金锁链与千年积木
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(34, 300); ctx.lineTo(52, 186); ctx.lineTo(96, 174);
+      ctx.lineTo(120, 210); ctx.lineTo(144, 174); ctx.lineTo(188, 186); ctx.lineTo(206, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(94, 180); ctx.lineTo(120, 224); ctx.lineTo(146, 180); ctx.stroke();
+      // 千年积木
+      ctx.fillStyle = '#eab308';
+      ctx.beginPath();
+      ctx.moveTo(98, 222); ctx.lineTo(142, 222); ctx.lineTo(120, 264);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#fef08a'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(120, 236, 5, 0, Math.PI * 2); ctx.stroke();
+    } else if (type === 'atem') {
+      // 法老王亚图姆王室黑紫披风 + 黄金太阳神领饰 + 千年积木
+      ctx.fillStyle = '#312e81';
+      ctx.beginPath();
+      ctx.moveTo(24, 300); ctx.lineTo(44, 176); ctx.lineTo(196, 176); ctx.lineTo(216, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#facc15'; ctx.lineWidth = 4; ctx.stroke();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath(); ctx.arc(120, 198, 34, 0, Math.PI, false); ctx.fill();
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath(); ctx.moveTo(98, 222); ctx.lineTo(142, 222); ctx.lineTo(120, 264); ctx.closePath(); ctx.fill();
+    } else if (type === 'kaiba') {
+      // 海马濑人标志性白色长风衣高立领 + 蓝领带
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.moveTo(28, 300); ctx.lineTo(46, 172); ctx.lineTo(96, 162);
+      ctx.lineTo(120, 225); ctx.lineTo(144, 162); ctx.lineTo(194, 172); ctx.lineTo(212, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath(); ctx.moveTo(98, 174); ctx.lineTo(142, 174); ctx.lineTo(134, 300); ctx.lineTo(106, 300); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#0284c7';
+      ctx.beginPath(); ctx.moveTo(115, 182); ctx.lineTo(125, 182); ctx.lineTo(128, 255); ctx.lineTo(120, 268); ctx.lineTo(112, 255); ctx.closePath(); ctx.fill();
+    } else if (type === 'joey') {
+      // 城之内经典蓝色童实野校服夹克 + 白色T恤
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(34, 300); ctx.lineTo(52, 186); ctx.lineTo(96, 176);
+      ctx.lineTo(144, 176); ctx.lineTo(188, 186); ctx.lineTo(206, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath(); ctx.moveTo(98, 180); ctx.lineTo(142, 180); ctx.lineTo(136, 300); ctx.lineTo(104, 300); ctx.closePath(); ctx.fill();
+    } else if (type === 'pegasus') {
+      // 贝卡斯酒红色贵族燕尾服 + 白色蕾丝领巾
+      ctx.fillStyle = '#881337';
+      ctx.beginPath();
+      ctx.moveTo(32, 300); ctx.lineTo(50, 184); ctx.lineTo(190, 184); ctx.lineTo(208, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.moveTo(104, 182); ctx.lineTo(136, 182); ctx.lineTo(128, 245); ctx.lineTo(112, 245); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.moveTo(34, 300); ctx.lineTo(52, 186); ctx.lineTo(188, 186); ctx.lineTo(206, 300);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function detectArchetypeKey(speakerName) {
+    const s = String(speakerName || '');
+    if (s.includes('法老') || s.includes('亚图姆')) return 'atem';
+    if (s.includes('游戏')) return 'yugi';
+    if (s.includes('海马')) return 'kaiba';
+    if (s.includes('城之内')) return 'joey';
+    if (s.includes('贝卡斯')) return 'pegasus';
+    if (s.includes('承影') || s.includes('相剑')) return 'chengying';
+    if (s.includes('黑魔女') || s.includes('罪宝')) return 'diabellstar';
+    if (s.includes('阿不思')) return 'albaz';
+    return 'hero';
+  }
+
+  window.getCharacterPortraitDataURL = function(speakerName, isDanger = false) {
+    const type = detectArchetypeKey(speakerName);
+    const cacheKey = `anime_v2_${type}_${isDanger ? 1 : 0}`;
+    if (accurateCache[cacheKey]) return accurateCache[cacheKey];
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 240;
+    canvas.height = 300;
+    const ctx = canvas.getContext('2d');
+
+    const bgColors = {
+      yugi: '#6d28d9', atem: '#d97706', kaiba: '#0284c7', joey: '#dc2626',
+      pegasus: '#be123c', chengying: '#0369a1', diabellstar: '#e11d48', albaz: '#4338ca', hero: '#0ea5e9'
+    };
+    const bg = ctx.createRadialGradient(120, 125, 16, 120, 150, 175);
+    bg.addColorStop(0, isDanger ? '#dc2626' : (bgColors[type] || '#0ea5e9'));
+    bg.addColorStop(0.6, '#0f172a');
+    bg.addColorStop(1, '#020617');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 240, 300);
+
+    drawAnimeHairBack(ctx, type);
+    drawAnimeOutfitAndProps(ctx, type);
+
+    ctx.fillStyle = '#fed7aa';
+    ctx.fillRect(107, 150, 26, 34);
+    ctx.beginPath();
+    ctx.moveTo(82, 96);
+    ctx.lineTo(84, 134);
+    ctx.lineTo(120, 164);
+    ctx.lineTo(156, 134);
+    ctx.lineTo(158, 96);
+    ctx.quadraticCurveTo(120, 82, 82, 96);
+    ctx.fill();
+
+    const eyeColors = {
+      yugi: '#9333ea', atem: '#a855f7', kaiba: '#0284c7', joey: '#92400e',
+      pegasus: '#f59e0b', chengying: '#38bdf8', diabellstar: '#f43f5e', albaz: '#eab308', hero: '#38bdf8'
+    };
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(90, 122); ctx.quadraticCurveTo(102, 114, 113, 122); ctx.quadraticCurveTo(102, 128, 90, 122); ctx.fill();
+    ctx.fillStyle = isDanger ? '#ef4444' : (eyeColors[type] || '#38bdf8');
+    ctx.beginPath(); ctx.arc(102, 122, 4.8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(100, 120, 1.7, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.moveTo(127, 122); ctx.quadraticCurveTo(138, 114, 150, 122); ctx.quadraticCurveTo(138, 128, 127, 122); ctx.fill();
+    ctx.fillStyle = isDanger ? '#ef4444' : (eyeColors[type] || '#38bdf8');
+    ctx.beginPath(); ctx.arc(138, 122, 4.8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(136, 120, 1.7, 0, Math.PI * 2); ctx.fill();
+
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(88, 111); ctx.lineTo(113, 117);
+    ctx.moveTo(152, 111); ctx.lineTo(127, 117);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#9a3412';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    if (type === 'kaiba' || type === 'pegasus') {
+      ctx.moveTo(110, 147); ctx.quadraticCurveTo(124, 150, 135, 141);
+    } else {
+      ctx.moveTo(111, 146); ctx.lineTo(129, 146);
+    }
+    ctx.stroke();
+
+    drawAnimeHairFront(ctx, type);
+
+    ctx.strokeStyle = isDanger ? '#ef4444' : '#facc15';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(2.5, 2.5, 235, 295);
+
+    const url = canvas.toDataURL();
+    accurateCache[cacheKey] = url;
+    return url;
+  };
+
+  if (typeof renderAll === 'function' && typeof state !== 'undefined' && state) {
+    renderAll();
+  }
+})();
+</script>
+
 </body>
 </html>
