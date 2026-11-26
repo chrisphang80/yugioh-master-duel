@@ -6824,5 +6824,413 @@
 })();
 </script>
 
+
+<!-- ================= 自动切换电脑端与手机端响应式自适应模块 ================= -->
+<style>
+  /* 1. 基础安全区与动态视口高度适配（解决手机浏览器地址栏遮挡底部手牌问题） */
+  html, body {
+    height: 100dvh;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* 2. 手机端专属布局样式（当 html 带有 .device-mobile 类时生效） */
+  html.device-mobile #duelHeaderHud {
+    top: 4px;
+    left: 4px;
+    right: 4px;
+    gap: 4px;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+  }
+
+  /* 手机端压缩双方 LP 血条卡片，为 3D 棋盘留出最大视野 */
+  html.device-mobile #duelHeaderHud > div:first-child,
+  html.device-mobile #duelHeaderHud > div:last-child {
+    padding: 4px 7px;
+    gap: 6px;
+    max-width: 35vw;
+  }
+  html.device-mobile #duelHeaderHud > div:first-child > div:first-child,
+  html.device-mobile #aiAvatarBadge {
+    width: 26px;
+    height: 26px;
+    font-size: 9px;
+    flex-shrink: 0;
+  }
+  html.device-mobile #playerDeckTitle,
+  html.device-mobile #aiOpponentName {
+    max-width: 68px;
+    font-size: 10px;
+  }
+  html.device-mobile #duelHeaderHud .w-24 {
+    width: 52px;
+    height: 6px;
+  }
+  html.device-mobile #playerLpText,
+  html.device-mobile #aiLpText {
+    font-size: 12px;
+  }
+
+  /* 手机端中央控制台悬浮折叠条 */
+  html.device-mobile #duelHeaderHud > div:nth-child(2) {
+    position: fixed;
+    top: 48px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 3px 8px;
+    gap: 6px;
+    font-size: 10px;
+    max-width: 96vw;
+    justify-content: center;
+    z-index: 32;
+  }
+
+  /* 手机端右侧 Phase Wheel 阶段转盘精简靠边 */
+  html.device-mobile #rightPhaseHud {
+    top: 84px;
+    right: 4px;
+    gap: 4px;
+  }
+  html.device-mobile #fieldStatusBox {
+    max-width: 150px;
+    padding: 4px 8px;
+    font-size: 10px;
+    line-height: 1.25;
+  }
+  html.device-mobile #phaseWheel {
+    width: 56px;
+    gap: 2px;
+  }
+  html.device-mobile .phase-wheel-btn {
+    padding: 3px 2px;
+    font-size: 10px;
+  }
+  html.device-mobile .phase-wheel-btn span {
+    display: none;
+  }
+  html.device-mobile #btnEndTurn {
+    padding: 5px 2px;
+    font-size: 10px;
+  }
+  html.device-mobile #btnChainToggle {
+    padding: 4px 6px;
+    font-size: 9px;
+  }
+
+  /* 手机端左下角 EXTRA 按钮上移，避开底部手牌滑动条 */
+  html.device-mobile #extraDeckBtnContainer {
+    left: 6px;
+    bottom: 96px;
+  }
+  html.device-mobile #btnOpenExtraDeck {
+    padding: 6px 9px;
+    font-size: 10px;
+  }
+
+  /* 手机端底部手牌区：改为支持顺畅横向滑动的触控卡槽，防止扇形重叠误触 */
+  html.device-mobile #playerHandFooter {
+    bottom: 2px;
+    width: 100%;
+  }
+  html.device-mobile #playerHandContainer {
+    justify-content: flex-start;
+    padding: 18px 12px 4px 12px;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: visible;
+    touch-action: pan-x;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  html.device-mobile #playerHandContainer::-webkit-scrollbar {
+    display: none;
+  }
+  html.device-mobile .hand-card-item {
+    width: 56px !important;
+    margin: 0 !important;
+    transform: none !important;
+  }
+  html.device-mobile .hand-card-item:hover,
+  html.device-mobile .hand-card-item.touch-focused {
+    transform: translateY(-16px) scale(1.12) !important;
+  }
+
+  /* 手机端快捷攻击栏上移至手牌上方 */
+  html.device-mobile #bpQuickAttackBar {
+    bottom: 138px;
+    padding: 6px 10px;
+    font-size: 11px;
+  }
+
+  /* 手机端卡牌详情浮窗抽屉（替代桌面端左侧常驻面板） */
+  #mobileInspectorDrawer {
+    transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+  }
+  html.device-desktop #mobileInspectorDrawer {
+    display: none !important;
+  }
+  html.device-mobile #leftInspectorAside {
+    display: none !important;
+  }
+
+  /* 手机端卡组编辑工坊上下双排可滚动布局 */
+  html.device-mobile #deckBuilderModal {
+    padding: 8px;
+    overflow-y: auto;
+  }
+  html.device-mobile #deckBuilderModal > div {
+    height: auto;
+    min-height: 100%;
+  }
+  html.device-mobile #dbCurrentMainGrid {
+    max-height: 150px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  html.device-mobile #dbCurrentExtraGrid {
+    height: 76px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  html.device-mobile #dbPoolGrid {
+    min-height: 280px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* 手机端大尺寸模态框与特写横幅缩放 */
+  html.device-mobile #summonCutInBanner {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  html.device-mobile #cutInCanvas {
+    width: 68px;
+    height: 68px;
+  }
+  html.device-mobile #cutInMonsterName {
+    font-size: 18px;
+  }
+</style>
+
+<!-- 手机端专属底部滑动卡牌详情卡 -->
+<div id="mobileInspectorDrawer" class="hidden fixed left-2 right-2 bottom-24 z-35 md-panel border border-cyan-400/70 rounded-xl p-2.5 shadow-2xl">
+  <div class="flex items-start gap-2.5">
+    <canvas id="mobileInspectorCanvas" width="120" height="174" class="w-14 h-20 rounded border border-cyan-400/60 bg-slate-950 shrink-0"></canvas>
+    <div class="flex-1 min-w-0">
+      <div class="flex items-center justify-between gap-1">
+        <h4 id="mobileInspectorName" class="text-xs font-black text-amber-200 truncate">卡牌名称</h4>
+        <button id="btnCloseMobileInspector" class="px-2 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 font-bold shrink-0">收起 ✕</button>
+      </div>
+      <div id="mobileInspectorSub" class="text-[10px] text-cyan-300 font-bold truncate my-0.5">属性 / 种族 / 攻守</div>
+      <p id="mobileInspectorDesc" class="text-[10px] text-slate-200 leading-snug max-h-12 overflow-y-auto"></p>
+    </div>
+  </div>
+</div>
+
+<script>
+(function initResponsiveDeviceSwitcher() {
+  const STORAGE_KEY = 'ygo_md3d_device_mode'; // 'auto' | 'mobile' | 'desktop'
+  let userMode = localStorage.getItem(STORAGE_KEY) || 'auto';
+  let currentIsMobile = false;
+
+  function detectIsMobile() {
+    if (userMode === 'mobile') return true;
+    if (userMode === 'desktop') return false;
+    const isNarrow = window.innerWidth < 768;
+    const isCoarsePointer = window.matchMedia && window.matchMedia('(pointer: coarse)').matches && window.innerWidth < 1024;
+    return isNarrow || isCoarsePointer;
+  }
+
+  function injectDeviceToggleControls() {
+    const hubBar = document.querySelector('#mainHubOverlay .md-panel');
+    if (hubBar && !document.getElementById('btnHubDeviceMode')) {
+      const btn = document.createElement('button');
+      btn.id = 'btnHubDeviceMode';
+      btn.className = 'px-2.5 py-1 rounded-lg bg-cyan-950/90 hover:bg-cyan-800 border border-cyan-400/60 text-xs text-cyan-200 font-bold cursor-pointer';
+      btn.onclick = cycleDeviceMode;
+      hubBar.appendChild(btn);
+    }
+
+    const hudCenter = document.querySelector('#duelHeaderHud > div:nth-child(2)');
+    if (hudCenter && !document.getElementById('btnHudDeviceMode')) {
+      const btn = document.createElement('button');
+      btn.id = 'btnHudDeviceMode';
+      btn.className = 'text-cyan-300 hover:text-white font-bold cursor-pointer';
+      btn.onclick = cycleDeviceMode;
+      hudCenter.appendChild(btn);
+    }
+    updateDeviceButtonLabels();
+  }
+
+  function updateDeviceButtonLabels() {
+    const labelMap = {
+      auto: currentIsMobile ? '📱 自动(手机)' : '💻 自动(电脑)',
+      mobile: '📱 手机端',
+      desktop: '💻 电脑端'
+    };
+    const text = labelMap[userMode] || '🔄 自动适配';
+    const b1 = document.getElementById('btnHubDeviceMode');
+    const b2 = document.getElementById('btnHudDeviceMode');
+    if (b1) b1.textContent = text;
+    if (b2) b2.textContent = text;
+  }
+
+  function cycleDeviceMode() {
+    const order = ['auto', 'mobile', 'desktop'];
+    userMode = order[(order.indexOf(userMode) + 1) % order.length];
+    try { localStorage.setItem(STORAGE_KEY, userMode); } catch (e) {}
+    applyResponsiveLayout(true);
+    if (typeof alertBox === 'function') {
+      const tips = {
+        auto: '已切换为【自动检测】电脑/手机端布局',
+        mobile: '已切换为【手机端触控布局】',
+        desktop: '已切换为【电脑端宽屏布局】'
+      };
+      alertBox(tips[userMode]);
+    }
+  }
+
+  function adjust3DCameraForDevice(isMobile) {
+    if (typeof camera === 'undefined' || !camera || typeof camOrbit === 'undefined') return;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+
+    if (isMobile && aspect < 1.0) {
+      camOrbit.radius = 27.5;
+      camOrbit.phi = 0.72;
+      camOrbit.targetPos.set(0, 20.5, 18.2);
+      camOrbit.targetLook.set(0, 0, 0.8);
+    } else if (isMobile) {
+      camOrbit.radius = 21.5;
+      camOrbit.phi = 0.76;
+      camOrbit.targetPos.set(0, 15.5, 14.5);
+      camOrbit.targetLook.set(0, 0, 0.5);
+    } else {
+      camOrbit.radius = 21.2;
+      camOrbit.phi = 0.78;
+      camOrbit.targetPos.set(0, 15.2, 14.8);
+      camOrbit.targetLook.set(0, 0, 0.5);
+    }
+
+    camera.aspect = aspect;
+    camera.updateProjectionMatrix();
+    if (typeof renderer !== 'undefined' && renderer) {
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+  }
+
+  function applyResponsiveLayout(forceCameraReset = false) {
+    const nextIsMobile = detectIsMobile();
+    const changed = nextIsMobile !== currentIsMobile;
+    currentIsMobile = nextIsMobile;
+
+    const root = document.documentElement;
+    root.classList.toggle('device-mobile', currentIsMobile);
+    root.classList.toggle('device-desktop', !currentIsMobile);
+
+    if (!currentIsMobile) {
+      const mobDrawer = document.getElementById('mobileInspectorDrawer');
+      if (mobDrawer) mobDrawer.classList.add('hidden');
+    }
+
+    updateDeviceButtonLabels();
+
+    if (changed || forceCameraReset) {
+      adjust3DCameraForDevice(currentIsMobile);
+      if (typeof renderAll === 'function' && typeof state !== 'undefined' && state) {
+        renderAll();
+      }
+    }
+  }
+
+  const origInspectCard = window.inspectCard;
+  window.inspectCard = function(card) {
+    if (typeof origInspectCard === 'function') origInspectCard(card);
+    if (!currentIsMobile || !card) return;
+
+    const drawer = document.getElementById('mobileInspectorDrawer');
+    if (!drawer) return;
+
+    document.getElementById('mobileInspectorName').textContent = card.name;
+    document.getElementById('mobileInspectorSub').textContent = card.category === 'monster'
+      ? `${card.attribute} · ${card.race} | ATK ${typeof getMonsterAtk === 'function' ? getMonsterAtk(card) : card.atk} / DEF ${typeof getMonsterDef === 'function' ? getMonsterDef(card) : card.def}`
+      : `【${card.subType}】`;
+    document.getElementById('mobileInspectorDesc').textContent = card.desc;
+
+    const mc = document.getElementById('mobileInspectorCanvas');
+    if (mc && typeof getCardCanvas === 'function') {
+      const mctx = mc.getContext('2d');
+      mctx.clearRect(0, 0, mc.width, mc.height);
+      mctx.drawImage(getCardCanvas(card.id), 0, 0, mc.width, mc.height);
+    }
+    drawer.classList.remove('hidden');
+  };
+
+  const origInspectFaceDown = window.inspectFaceDownCard;
+  window.inspectFaceDownCard = function() {
+    if (typeof origInspectFaceDown === 'function') origInspectFaceDown();
+    if (!currentIsMobile) return;
+    const drawer = document.getElementById('mobileInspectorDrawer');
+    if (!drawer) return;
+    document.getElementById('mobileInspectorName').textContent = '里侧覆盖卡牌';
+    document.getElementById('mobileInspectorSub').textContent = '【未公开情报】';
+    document.getElementById('mobileInspectorDesc').textContent = '对手里侧覆盖的怪兽或魔法·陷阱卡。';
+    drawer.classList.remove('hidden');
+  };
+
+  let lastFocusedHandUid = null;
+  const origRenderPlayerHand = window.renderPlayerHand;
+  window.renderPlayerHand = function() {
+    if (typeof origRenderPlayerHand === 'function') origRenderPlayerHand();
+    if (!currentIsMobile || typeof state === 'undefined' || !state) return;
+
+    const container = document.getElementById('playerHandContainer');
+    if (!container) return;
+    const items = container.querySelectorAll('.hand-card-item');
+    items.forEach((el, idx) => {
+      const card = state.player.hand[idx];
+      if (!card) return;
+      if (card.uid === lastFocusedHandUid) el.classList.add('touch-focused');
+
+      el.onclick = (e) => {
+        e.stopPropagation();
+        inspectCard(card);
+        if (lastFocusedHandUid !== card.uid) {
+          container.querySelectorAll('.hand-card-item').forEach(n => n.classList.remove('touch-focused'));
+          el.classList.add('touch-focused');
+          lastFocusedHandUid = card.uid;
+          return;
+        }
+        if (!isReplayMode && typeof onPlayerHandCardClick === 'function') {
+          onPlayerHandCardClick(e, idx);
+        }
+      };
+    });
+  };
+
+  document.getElementById('btnCloseMobileInspector')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    document.getElementById('mobileInspectorDrawer').classList.add('hidden');
+    lastFocusedHandUid = null;
+    document.querySelectorAll('.hand-card-item.touch-focused').forEach(n => n.classList.remove('touch-focused'));
+  });
+
+  let resizeTimer = null;
+  const onViewportChange = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => applyResponsiveLayout(false), 120);
+  };
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('orientationchange', () => setTimeout(() => applyResponsiveLayout(true), 200));
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+      injectDeviceToggleControls();
+      applyResponsiveLayout(true);
+    });
+  } else {
+    injectDeviceToggleControls();
+    applyResponsiveLayout(true);
+  }
+})();
+</script>
+
 </body>
 </html>
