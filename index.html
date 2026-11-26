@@ -5259,5 +5259,531 @@
   initMultiDecks();
 })();
 </script>
+<!-- ================= 战斗阶段 (BP) 与怪兽攻击解锁补丁 ================= -->
+<script>
+(function fixBattlePhaseAttackPatch() {
+  // 1. 修复阶段切换：确保只要不是第 1 回合先攻，点击 BP 都能正常进入战斗阶段，并清除残留的选目标状态
+  const origSetPhase = window.setPhase;
+  window.setPhase = function(targetIndex) {
+    if (!state || state.gameOver || state.activePlayer !== 'player' || state.aiThinking || isReplayMode) return;
+    if (targetIndex <= state.phaseIndex) return;
+
+    // 强制清理可能残留的交互状态，避免卡住点击
+    state.interactionMode = null;
+    state.pendingAction = null;
+    state.selectedAttacker = null;
+    const promptBanner = document.getElementById('promptBanner');
+    if (promptBanner) promptBanner.classList.add('hidden');
+
+    // 仅拦截第 1 回合先攻进入 BP；第 2 回合及以后全员正常进入 BP
+    if (targetIndex === 3 && state.turn === 1) {
+      addLog('⚠️ 先攻第 1 回合不可进入战斗阶段 (BP)，请先点击 EP 结束回合！', 'info');
+      return;
+    }
+
+    state.phaseIndex = targetIndex;
+    const pName = PHASES[state.phaseIndex];
+    addLog(`⏱️ 进入阶段：${pName}`, 'system');
+
+    // 进入 BP 时，自动刷新我方所有表侧攻击表示怪兽的攻击次数，并高亮提示可攻击怪兽
+    if (pName === 'BP') {
+      const attackers = getSideAllMonsters('player').filter(x => !x.m.faceDown && x.m.position === 'ATK' && !x.m.hasAttacked);
+      if (attackers.length > 0) {
+        setHint(`⚔️ 战斗阶段：点击场上【${attackers[0].m.name}】等攻击表示怪兽即可宣言攻击！`);
+      } else {
+        setHint('⚠️ 战斗阶段：当前场上没有表侧攻击表示的怪兽可攻击。');
+      }
+    }
+
+    renderAll();
+    if (pName === 'EP') setTimeout(() => startTurn('ai'), 600);
+  };
+
+  // 2. 修复回合开始时的状态重置：确保每次轮到玩家回合，所有怪兽 hasAttacked 彻底归零
+  const origStartTurn = window.startTurn;
+  window.startTurn = async function(side) {
+    await origStartTurn(side);
+    if (state && state[side]) {
+      getSideAllMonsters(side).forEach(x => {
+        x.m.hasAttacked = false;
+        x.m.effectUsedThisTurn = false;
+      });
+      renderAll();
+    }
+  };
+
+  // 3. 增强 BP 阶段点击我方怪兽的响应：如果只有一个敌方目标或空场，也支持更顺畅的攻击宣言
+  const origOnPlayerMonsterClick = window.onPlayerMonsterClick;
+  window.onPlayerMonsterClick = function(e, zoneType, index) {
+    if (state && state.activePlayer === 'player' && PHASES[state.phaseIndex] === 'BP' && !state.interactionMode) {
+      const card = getMonsterAt('player', zoneType, index);
+      if (card && !card.faceDown && card.position === 'ATK' && !card.hasAttacked) {
+        inspectCard(card);
+        showActionMenu(e, `${card.name} (ATK ${getMonsterAtk(card)})`, [
+          {
+            label: '⚔️ 宣言攻击！',
+            primary: true,
+            action: () => {
+              const aiMons = getSideAllMonsters('ai');
+              if (aiMons.length === 0) {
+                executeAttack('player', zoneType, index, 'DIRECT', -1);
+              } else {
+                state.interactionMode = 'SELECT_ATTACK_TARGET';
+                state.selectedAttacker = { zoneType, index };
+                showPrompt(`请点击敌方场上红色高亮怪兽作为【${card.name}】的攻击目标`);
+                renderAll();
+              }
+            }
+          },
+          { label: '🔍 查看详情', primary: false, action: () => inspectCard(card) }
+        ]);
+        return;
+      }
+    }
+    origOnPlayerMonsterClick(e, zoneType, index);
+  };
+})();
+</script>
+<!-- ================= 攻击/守备表示直观显示 & BP快捷攻击栏补丁 ================= -->
+<script>
+(function addPositionIndicatorsAndQuickAttack() {
+  // 1. 重写 3D 怪兽头顶数值框：明确写出【⚔️ 攻击】或【🛡️ 守备】与攻击次数
+  window.createStatSprite = function(cardData) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 340;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+
+    const isAtk = cardData.position === 'ATK';
+    ctx.fillStyle = 'rgba(6, 12, 26, 0.94)';
+    ctx.fillRect(6, 6, 328, 84);
+    ctx.strokeStyle = cardData.negated ? '#ef4444' : isAtk ? '#f59e0b' : '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(6, 6, 328, 84);
+
+    // 顶部状态栏：明确显示攻击表示 / 守备表示
+    ctx.fillStyle = isAtk ? '#fbbf24' : '#38bdf8';
+    ctx.font = 'bold 17px "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'center';
+    const canAtkText = (isAtk && !cardData.hasAttacked) ? ' · 可攻击' : (isAtk ? ' · 已攻击' : '');
+    ctx.fillText(isAtk ? `⚔️ 攻击表示${canAtkText}` : '🛡️ 守备表示 (不可攻击)', 170, 32);
+
+    // 底部攻防数值栏
+    const atk = getMonsterAtk(cardData);
+    const def = getMonsterDef(cardData);
+    ctx.fillStyle = cardData.negated ? '#fca5a5' : '#ffffff';
+    ctx.font = '900 20px "Orbitron", sans-serif';
+    if (cardData.extraType === 'LINK') {
+      ctx.fillText(`ATK ${atk} / LINK-${cardData.linkRating}`, 170, 68);
+    } else if (cardData.extraType === 'XYZ') {
+      ctx.fillText(`ATK ${atk} | ORU ×${cardData.xyzMaterials ? cardData.xyzMaterials.length : 0}`, 170, 68);
+    } else {
+      ctx.fillText(`ATK ${atk} / DEF ${def}`, 170, 68);
+    }
+
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true }));
+    sprite.scale.set(2.85, 0.8, 1);
+    return sprite;
+  };
+
+  // 2. 增强左侧详情面板：点击场上怪兽时直接显示表示形式，并提供一键变更按钮
+  const origInspectCard = window.inspectCard;
+  window.inspectCard = function(card) {
+    origInspectCard(card);
+    if (!card || card.category !== 'monster') return;
+    const statsEl = document.getElementById('inspectorStats');
+    if (statsEl && card.position) {
+      const posBadge = card.faceDown
+        ? '<span class="text-slate-400">【里侧守备】</span>'
+        : card.position === 'ATK'
+          ? `<span class="text-amber-400">【⚔️ 攻击表示${card.hasAttacked ? '·已攻' : ''}】</span>`
+          : '<span class="text-cyan-400">【🛡️ 守备表示】</span>';
+      statsEl.innerHTML += posBadge;
+    }
+  };
+
+  // 3. 战斗阶段 (BP) 底部快捷攻击控制条（不用在 3D 棋盘上点来点去）
+  const bpBar = document.createElement('div');
+  bpBar.id = 'bpQuickAttackBar';
+  bpBar.className = 'hidden fixed bottom-32 left-1/2 -translate-x-1/2 z-35 md-panel border-2 border-amber-400 rounded-2xl px-4 py-2 flex flex-wrap items-center justify-center gap-2 shadow-2xl max-w-[92vw]';
+  document.body.appendChild(bpBar);
+
+  const origRenderAll = window.renderAll;
+  window.renderAll = function() {
+    origRenderAll();
+    if (!state || state.gameOver || isReplayMode) {
+      bpBar.classList.add('hidden');
+      return;
+    }
+
+    // 强制刷新 3D 怪兽头顶状态标签（保证攻击后或切换表示形式后立刻更新文字）
+    Object.values(field3DObjects).forEach(obj => {
+      if (obj.holoGroup && obj.cardData) {
+        const c = obj.cardData;
+        const sig = `${getMonsterAtk(c)}_${getMonsterDef(c)}_${c.position}_${c.hasAttacked ? 1 : 0}_${c.negated ? 1 : 0}`;
+        if (obj.lastSig !== sig) {
+          obj.holoGroup.remove(obj.holoGroup.userData.statSprite);
+          const sp = window.createStatSprite(c);
+          sp.position.set(0, 2.75, 0);
+          obj.holoGroup.add(sp);
+          obj.holoGroup.userData.statSprite = sp;
+          obj.lastSig = sig;
+        }
+      }
+    });
+
+    const isPlayerBP = state.activePlayer === 'player' && PHASES[state.phaseIndex] === 'BP' && !state.aiThinking;
+    if (!isPlayerBP) {
+      bpBar.classList.add('hidden');
+      return;
+    }
+
+    const myMons = getSideAllMonsters('player');
+    const readyAttackers = myMons.filter(x => !x.m.faceDown && x.m.position === 'ATK' && !x.m.hasAttacked);
+
+    bpBar.innerHTML = '';
+    bpBar.classList.remove('hidden');
+
+    if (readyAttackers.length === 0) {
+      bpBar.innerHTML = `<span class="text-xs font-bold text-slate-300">⚔️ 战斗阶段：当前没有可攻击的【攻击表示】怪兽（守备表示需在 M1/M2 切换为攻击表示）</span>`;
+      return;
+    }
+
+    const label = document.createElement('span');
+    label.className = 'text-xs font-black text-amber-300 mr-1';
+    label.textContent = '⚔️ 点击怪兽发起攻击：';
+    bpBar.appendChild(label);
+
+    readyAttackers.forEach(item => {
+      const btn = document.createElement('button');
+      btn.className = 'px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-red-600 hover:from-amber-400 hover:to-red-500 text-white font-black text-xs shadow cursor-pointer';
+      btn.textContent = `⚔️ ${item.m.name} (ATK ${getMonsterAtk(item.m)})`;
+      btn.onclick = () => {
+        const aiMons = getSideAllMonsters('ai');
+        if (aiMons.length === 0) {
+          executeAttack('player', item.zoneType, item.index, 'DIRECT', -1);
+        } else {
+          state.interactionMode = 'SELECT_ATTACK_TARGET';
+          state.selectedAttacker = { zoneType: item.zoneType, index: item.index };
+          showPrompt(`请点击敌方场上红色高亮怪兽作为【${item.m.name}】的攻击目标`);
+          renderAll();
+        }
+      };
+      bpBar.appendChild(btn);
+    });
+  };
+})();
+</script>
+<!-- ================= 3D点击穿透修复 & 敌方攻击目标快捷选择补丁 ================= -->
+<script>
+(function fix3DTargetClickAndAddTargetBar() {
+  // 1. 修复 3D 点击射线：同时检测 3D 卡牌模型 (cardMesh) 与卡槽平面，彻底解决点怪兽没反应的问题
+  const origHandle3DClick = window.handle3DClick;
+  window.handle3DClick = function(e) {
+    if (!state || state.gameOver || isReplayMode) return;
+
+    // 先尝试通过 3D 卡牌模型本身进行射线检测
+    raycaster.setFromCamera(mouse, camera);
+    const cardMeshes = Object.values(field3DObjects).map(o => o.cardMesh).filter(Boolean);
+    const cardHits = raycaster.intersectObjects(cardMeshes, false);
+
+    if (cardHits.length > 0) {
+      const hitUid = cardHits[0].object.userData.uid;
+      // 查找这张卡在场上的归属与位置
+      for (let i = 0; i < 2; i++) {
+        if (state.emz[i] && state.emz[i].uid === hitUid) {
+          if (state.emz[i].owner === 'player') onPlayerMonsterClick(e, 'emz', i);
+          else onAiMonsterClick(e, 'emz', i);
+          return;
+        }
+      }
+      for (const side of ['player', 'ai']) {
+        for (let i = 0; i < 5; i++) {
+          if (state[side].monsters[i] && state[side].monsters[i].uid === hitUid) {
+            if (side === 'player') onPlayerMonsterClick(e, 'monster', i);
+            else onAiMonsterClick(e, 'monster', i);
+            return;
+          }
+          if (state[side].spells[i] && state[side].spells[i].uid === hitUid) {
+            if (side === 'player') onPlayerSpellClick(e, i);
+            return;
+          }
+        }
+      }
+    }
+
+    // 若未点中卡牌实体，则回退到原卡槽平面检测
+    origHandle3DClick(e);
+  };
+
+  // 2. 在选择攻击目标时，直接在快捷栏显示所有敌方怪兽目标按钮（点击即攻击，100% 命中）
+  const origRenderAll = window.renderAll;
+  window.renderAll = function() {
+    origRenderAll();
+    const bpBar = document.getElementById('bpQuickAttackBar');
+    if (!bpBar || !state || state.gameOver || isReplayMode) return;
+
+    if (state.interactionMode === 'SELECT_ATTACK_TARGET' && state.selectedAttacker) {
+      const attacker = getMonsterAt('player', state.selectedAttacker.zoneType, state.selectedAttacker.index);
+      const aiMons = getSideAllMonsters('ai');
+      if (!attacker || aiMons.length === 0) return;
+
+      bpBar.innerHTML = '';
+      bpBar.classList.remove('hidden');
+
+      const tip = document.createElement('span');
+      tip.className = 'text-xs font-black text-rose-300 mr-1 animate-pulse';
+      tip.textContent = `🎯 选择【${attacker.name}】的攻击目标：`;
+      bpBar.appendChild(tip);
+
+      aiMons.forEach((target, idx) => {
+        const tName = target.m.faceDown ? `里侧守备怪兽 #${idx + 1}` : `${target.m.name} (${target.m.position === 'ATK' ? 'ATK ' + getMonsterAtk(target.m) : 'DEF ' + getMonsterDef(target.m)})`;
+        const btn = document.createElement('button');
+        btn.className = 'px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 border border-amber-300 text-white font-black text-xs shadow-lg cursor-pointer';
+        btn.textContent = `💥 攻击 ${tName}`;
+        btn.onclick = () => {
+          const { zoneType: az, index: ai } = state.selectedAttacker;
+          cancelInteraction();
+          executeAttack('player', az, ai, target.zoneType, target.index);
+        };
+        bpBar.appendChild(btn);
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer';
+      cancelBtn.textContent = '取消';
+      cancelBtn.onclick = cancelInteraction;
+      bpBar.appendChild(cancelBtn);
+    }
+  };
+})();
+</script>
+<!-- ================= EMZ 区域 Link 怪兽点击增强补丁 ================= -->
+<script>
+(function fixLinkMonsterClick() {
+  const prevClick = window.handle3DClick;
+  window.handle3DClick = function(e) {
+    if (!state || state.gameOver || isReplayMode) return;
+
+    // 收集场上所有 3D 卡牌底座 + 怪兽全息立绘板 (standMesh)，确保中间 EMZ 的 Link 怪兽一碰就中
+    raycaster.setFromCamera(mouse, camera);
+    const hitTargets = [];
+    Object.entries(field3DObjects).forEach(([uid, obj]) => {
+      if (obj.cardMesh) { obj.cardMesh.userData.uid = uid; hitTargets.push(obj.cardMesh); }
+      if (obj.holoGroup && obj.holoGroup.userData.standMesh) {
+        obj.holoGroup.userData.standMesh.userData.uid = uid;
+        hitTargets.push(obj.holoGroup.userData.standMesh);
+      }
+    });
+
+    const hits = raycaster.intersectObjects(hitTargets, false);
+    if (hits.length > 0) {
+      const hitUid = hits[0].object.userData.uid;
+      // 优先检查额外怪兽区 (EMZ，Link 怪兽最常站的位置)
+      for (let i = 0; i < 2; i++) {
+        if (state.emz[i] && state.emz[i].uid === hitUid) {
+          if (state.emz[i].owner === 'player') onPlayerMonsterClick(e, 'emz', i);
+          else onAiMonsterClick(e, 'emz', i);
+          return;
+        }
+      }
+      // 再检查双方主怪兽区
+      for (const side of ['player', 'ai']) {
+        for (let i = 0; i < 5; i++) {
+          if (state[side].monsters[i] && state[side].monsters[i].uid === hitUid) {
+            if (side === 'player') onPlayerMonsterClick(e, 'monster', i);
+            else onAiMonsterClick(e, 'monster', i);
+            return;
+          }
+        }
+      }
+    }
+
+    prevClick(e);
+  };
+})();
+</script>
+<!-- ================= 终极修复：Battle Phase 宣言攻击与目标选择全链路修复补丁 ================= -->
+<script>
+(function fixBattlePhaseAttackCompletely() {
+  // 1. 修复进入 Battle Phase 时的状态初始化与提示
+  window.setPhase = function(targetIndex) {
+    if (!state || state.gameOver || state.activePlayer !== 'player' || state.aiThinking || isReplayMode) return;
+    if (targetIndex <= state.phaseIndex) return;
+
+    // 清理所有残留交互与悬浮菜单
+    state.interactionMode = null;
+    state.pendingAction = null;
+    state.selectedAttacker = null;
+    hideActionMenu();
+    const promptBanner = document.getElementById('promptBanner');
+    if (promptBanner) promptBanner.classList.add('hidden');
+
+    // 先攻第1回合不可进入战斗阶段
+    if (targetIndex === 3 && state.turn === 1) {
+      addLog('⚠️ 先攻第 1 回合不可进入战斗阶段 (BP)，请先点击 EP 结束回合！', 'info');
+      setHint('⚠️ 先攻第 1 回合无法攻击，请点击右侧「结束回合 (EP)」。');
+      return;
+    }
+
+    state.phaseIndex = targetIndex;
+    const pName = PHASES[state.phaseIndex];
+    addLog(`⏱️ 进入阶段：${pName}`, 'system');
+
+    if (pName === 'BP') {
+      const readyMons = getSideAllMonsters('player').filter(x => !x.m.faceDown && x.m.position === 'ATK' && !x.m.hasAttacked);
+      if (readyMons.length > 0) {
+        setHint(`⚔️ 战斗阶段：直接点击下方【⚔️ ${readyMons[0].m.name}】或点击场上怪兽即可攻击！`);
+      } else {
+        setHint('⚠️ 当前没有表侧攻击表示的怪兽可攻击（守备表示需在 M1 切换为攻击表示）。');
+      }
+    } else if (pName === 'MP2') {
+      setHint('主要阶段 2：可继续召唤怪兽或盖放魔法·陷阱卡。');
+    }
+
+    renderAll();
+    if (pName === 'EP') {
+      setTimeout(() => startTurn('ai'), 600);
+    }
+  };
+
+  // 2. 修复 BP 阶段点击我方怪兽：跳过容易被全局 click 关闭的悬浮菜单，直接进入攻击流程！
+  const prevOnPlayerMonsterClick = window.onPlayerMonsterClick;
+  window.onPlayerMonsterClick = function(e, zoneType, index) {
+    if (e && e.stopPropagation) e.stopPropagation();
+
+    if (state && state.activePlayer === 'player' && PHASES[state.phaseIndex] === 'BP' && !state.aiThinking && !isReplayMode) {
+      const card = getMonsterAt('player', zoneType, index);
+      if (!card) return;
+      inspectCard(card);
+
+      if (card.faceDown) {
+        setHint('⚠️ 里侧守备表示的怪兽无法攻击！');
+        return;
+      }
+      if (card.position !== 'ATK') {
+        setHint(`⚠️ 【${card.name}】处于守备表示，无法攻击！`);
+        return;
+      }
+      if (card.hasAttacked) {
+        setHint(`⚠️ 【${card.name}】本回合已经攻击过了！`);
+        return;
+      }
+
+      // 合法可攻击怪兽：直接触发攻击目标选择（若对手空场则直接攻击）
+      triggerPlayerMonsterAttack(zoneType, index);
+      return;
+    }
+
+    prevOnPlayerMonsterClick(e, zoneType, index);
+  };
+
+  // 3. 统一的我方怪兽发起攻击函数
+  window.triggerPlayerMonsterAttack = function(zoneType, index) {
+    const card = getMonsterAt('player', zoneType, index);
+    if (!card || card.faceDown || card.position !== 'ATK' || card.hasAttacked) return;
+
+    hideActionMenu();
+    const aiMons = getSideAllMonsters('ai');
+
+    if (aiMons.length === 0) {
+      // 对手空场：直接攻击玩家LP
+      cancelInteraction();
+      executeAttack('player', zoneType, index, 'DIRECT', -1);
+    } else if (aiMons.length === 1) {
+      // 对手场上只有 1 只怪兽：自动锁定该怪兽直接攻击，避免多余操作卡顿
+      cancelInteraction();
+      executeAttack('player', zoneType, index, aiMons[0].zoneType, aiMons[0].index);
+    } else {
+      // 对手场上有 2 只以上怪兽：进入选择目标模式（既可点3D红框怪兽，也可点底部目标按钮）
+      state.interactionMode = 'SELECT_ATTACK_TARGET';
+      state.selectedAttacker = { zoneType, index };
+      showPrompt(`🎯 请选择【${card.name}】要攻击的敌方怪兽！`);
+      renderAll();
+    }
+  };
+
+  // 4. 修复渲染逻辑：确保底部 BP 快捷攻击栏的按钮不会被外层事件吞掉
+  const origRenderAll = window.renderAll;
+  window.renderAll = function() {
+    origRenderAll();
+
+    const bpBar = document.getElementById('bpQuickAttackBar');
+    if (!bpBar || !state || state.gameOver || isReplayMode) return;
+
+    const isPlayerBP = state.activePlayer === 'player' && PHASES[state.phaseIndex] === 'BP' && !state.aiThinking;
+    if (!isPlayerBP) {
+      bpBar.classList.add('hidden');
+      return;
+    }
+
+    // 如果正在选择攻击目标，重新绑定确保阻止冒泡
+    if (state.interactionMode === 'SELECT_ATTACK_TARGET' && state.selectedAttacker) {
+      const attacker = getMonsterAt('player', state.selectedAttacker.zoneType, state.selectedAttacker.index);
+      const aiMons = getSideAllMonsters('ai');
+      if (!attacker || aiMons.length === 0) return;
+
+      bpBar.innerHTML = '';
+      bpBar.classList.remove('hidden');
+
+      const tip = document.createElement('span');
+      tip.className = 'text-xs font-black text-rose-300 mr-1 animate-pulse';
+      tip.textContent = `🎯 选择【${attacker.name}】的攻击目标：`;
+      bpBar.appendChild(tip);
+
+      aiMons.forEach((target, idx) => {
+        const tName = target.m.faceDown
+          ? `里侧守备怪兽 #${idx + 1}`
+          : `${target.m.name} (${target.m.position === 'ATK' ? 'ATK ' + getMonsterAtk(target.m) : 'DEF ' + getMonsterDef(target.m)})`;
+        const btn = document.createElement('button');
+        btn.className = 'px-3 py-1.5 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 border border-amber-300 text-white font-black text-xs shadow-lg cursor-pointer';
+        btn.textContent = `💥 攻击 ${tName}`;
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const { zoneType: az, index: ai } = state.selectedAttacker;
+          cancelInteraction();
+          executeAttack('player', az, ai, target.zoneType, target.index);
+        };
+        bpBar.appendChild(btn);
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.className = 'px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs cursor-pointer';
+      cancelBtn.textContent = '取消';
+      cancelBtn.onclick = (ev) => { ev.stopPropagation(); cancelInteraction(); };
+      bpBar.appendChild(cancelBtn);
+      return;
+    }
+
+    // 常规 BP 阶段：显示所有可攻击怪兽按钮
+    const myMons = getSideAllMonsters('player');
+    const readyAttackers = myMons.filter(x => !x.m.faceDown && x.m.position === 'ATK' && !x.m.hasAttacked);
+
+    bpBar.innerHTML = '';
+    bpBar.classList.remove('hidden');
+
+    if (readyAttackers.length === 0) {
+      bpBar.innerHTML = `<span class="text-xs font-bold text-slate-300">⚔️ 战斗阶段：当前没有可攻击的【攻击表示】怪兽</span>`;
+      return;
+    }
+
+    const label = document.createElement('span');
+    label.className = 'text-xs font-black text-amber-300 mr-1';
+    label.textContent = '⚔️ 发动攻击：';
+    bpBar.appendChild(label);
+
+    readyAttackers.forEach(item => {
+      const btn = document.createElement('button');
+      btn.className = 'px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-red-600 hover:from-amber-400 hover:to-red-500 text-white font-black text-xs shadow cursor-pointer';
+      btn.textContent = `⚔️ ${item.m.name} (ATK ${getMonsterAtk(item.m)})`;
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        triggerPlayerMonsterAttack(item.zoneType, item.index);
+      };
+      bpBar.appendChild(btn);
+    });
+  };
+})();
+</script>
 </body>
 </html>
